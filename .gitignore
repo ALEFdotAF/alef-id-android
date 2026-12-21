@@ -1,0 +1,39 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# Dependencies and generated build output
+node_modules/
+vendor/
+dist/
+dist-test/
+out/
+out-test/
+coverage/
+.phpunit.cache/
+.pytest_cache/
+.coverage
+*.egg-info/
+.vite/
+.vite-temp/
+# Packaged release artifacts
+*.tgz
+*.zip
+*.whl
+*.jar
+!android/alef-id-android/gradle/wrapper/gradle-wrapper.jar
+*.aar
+# Local secrets and environment files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/

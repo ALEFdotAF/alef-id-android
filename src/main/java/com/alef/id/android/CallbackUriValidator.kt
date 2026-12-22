@@ -3,7 +3,7 @@ package com.alef.id.android
 import android.net.Uri
 
 internal object CallbackUriValidator {
-    private val singletonOAuthParameters = setOf("code", "state", "error", "error_description", "error_uri")
+    private val singletonOAuthParameters = setOf("code", "state", "error", "error_description", "error_uri", "iss")
 
     fun validate(actual: Uri, expected: Uri) {
         if (actual.scheme != expected.scheme || actual.host != expected.host ||

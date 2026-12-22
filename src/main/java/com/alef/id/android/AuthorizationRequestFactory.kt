@@ -5,6 +5,7 @@ import java.security.SecureRandom
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.CodeVerifierUtil
+import net.openid.appauth.ResponseTypeValues
 
 internal class AuthorizationRequestFactory(
     private val secureRandom: SecureRandom = SecureRandom(),
@@ -18,7 +19,7 @@ internal class AuthorizationRequestFactory(
         return AuthorizationRequest.Builder(
             configuration,
             config.clientId,
-            AuthorizationRequest.RESPONSE_TYPE_CODE,
+            ResponseTypeValues.CODE,
             config.redirectUri,
         )
             .setState(randomValue())

@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
-@LooperMode(LooperMode.Mode.INLINE)
+@LooperMode(LooperMode.Mode.LEGACY)
 class AlefIdClientTest {
     private lateinit var server: MockWebServer
     private lateinit var store: FakeSecureValueStore
@@ -146,6 +146,8 @@ class AlefIdClientTest {
     @Test
     fun `refresh rotates the secure credential and retains the validated session`() = runBlocking<Unit> {
         authenticate()
+        takeRequest("/.well-known/openid-configuration")
+        takeRequest("/token")
         server.enqueueToken(
             server.url("/").toString(),
             "android-public-client",
@@ -236,7 +238,7 @@ class AlefIdClientTest {
     private suspend fun authenticate(enqueueDiscovery: Boolean = true): Pair<net.openid.appauth.AuthorizationRequest, AlefCallbackResult> {
         if (enqueueDiscovery) server.enqueueDiscovery()
         val request = client.prepareAuthorization(AlefLoginOptions(returnTo = "dashboard"))
-        server.enqueueToken(server.url("/").toString(), "android-public-client", request.nonce)
+        server.enqueueToken(server.url("/").toString(), "android-public-client", request.nonce!!)
         val result = client.handleAuthorizationResult(
             Activity.RESULT_OK,
             callbackIntent(request, config().redirectUri),

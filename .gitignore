@@ -23,7 +23,7 @@ coverage/
 *.zip
 *.whl
 *.jar
-!android/alef-id-android/gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.jar
 *.aar
 # Local secrets and environment files
 .env

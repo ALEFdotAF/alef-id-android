@@ -3,6 +3,7 @@ package com.alef.id.android
 import android.net.Uri
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationServiceConfiguration
+import net.openid.appauth.ResponseTypeValues
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -52,7 +53,7 @@ class AuthorizationTransactionStoreTest {
             Uri.parse("https://identity.example.com/token"),
         ),
         config.clientId,
-        AuthorizationRequest.RESPONSE_TYPE_CODE,
+        ResponseTypeValues.CODE,
         config.redirectUri,
     ).setState("state").setNonce("nonce").build()
 }

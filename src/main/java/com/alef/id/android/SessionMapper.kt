@@ -15,6 +15,9 @@ internal class SessionMapper(
         previous: Session? = null,
         fallbackScopes: Set<String> = config.scopes.mapTo(linkedSetOf(), AlefScope::wireValue),
         requireIdToken: Boolean = true,
+        previousRefreshToken: String? = previous?.refreshToken,
+        expectedSubject: String? = previous?.tokens?.idTokenClaims?.subject,
+        expectedIssuer: String? = previous?.tokens?.idTokenClaims?.issuer,
     ): Session {
         val accessToken = response.accessToken?.takeIf(String::isNotBlank)
             ?: throw AlefIdException.InvalidTokenResponse("The token response is missing an access token")
@@ -23,13 +26,21 @@ internal class SessionMapper(
         if (expiresAt <= clock() || !response.tokenType.equals("Bearer", ignoreCase = true)) {
             throw AlefIdException.InvalidTokenResponse()
         }
-        val encodedIdToken = response.idToken ?: previous?.tokens?.idToken
+        val returnedIdToken = response.idToken
+        val encodedIdToken = returnedIdToken ?: previous?.tokens?.idToken
         if (encodedIdToken == null && requireIdToken) {
             throw AlefIdException.InvalidTokenResponse("The token response is missing an ID token")
         }
-        val claims = if (response.idToken != null) {
+        val claims = if (returnedIdToken != null) {
             val jwksUri = configuration.discoveryDoc?.jwksUri ?: throw AlefIdException.Discovery()
-            idTokenValidator.validate(encodedIdToken, config, jwksUri, expectedNonce)
+            val validated = idTokenValidator.validate(returnedIdToken, config, jwksUri, expectedNonce)
+            if (!expectedSubject.isNullOrBlank() && validated.subject != expectedSubject) {
+                throw AlefIdException.InvalidIdToken()
+            }
+            if (!expectedIssuer.isNullOrBlank() && validated.issuer != expectedIssuer) {
+                throw AlefIdException.InvalidIdToken()
+            }
+            validated
         } else {
             previous?.tokens?.idTokenClaims
         }
@@ -46,7 +57,9 @@ internal class SessionMapper(
                 scopes = grantedScopes.toSet(),
                 idTokenClaims = claims,
             ),
-            refreshToken = response.refreshToken ?: previous?.refreshToken,
+            refreshToken = response.refreshToken?.takeIf(String::isNotBlank)
+                ?: previousRefreshToken?.takeIf(String::isNotBlank)
+                ?: previous?.refreshToken,
         )
     }
 }

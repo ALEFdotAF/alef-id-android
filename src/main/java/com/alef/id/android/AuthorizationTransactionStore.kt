@@ -56,6 +56,13 @@ internal class AuthorizationTransactionStore(
     }
 
     @Synchronized
+    fun isExpired(pending: PendingAuthorization, config: AlefIdConfig): Boolean {
+        val now = clock()
+        return now - pending.createdAtEpochMillis > config.authorizationTtlMillis ||
+            pending.createdAtEpochMillis > now + FUTURE_TOLERANCE_MILLIS
+    }
+
+    @Synchronized
     fun clear() = store.clear(KEY)
 
     private companion object {

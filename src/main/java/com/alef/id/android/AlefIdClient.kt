@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
+import net.openid.appauth.AppAuthConfiguration
 import net.openid.appauth.AuthorizationException
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationResponse
@@ -19,6 +20,7 @@ import net.openid.appauth.AuthorizationService
 import net.openid.appauth.AuthorizationServiceConfiguration
 import net.openid.appauth.EndSessionRequest
 import net.openid.appauth.EndSessionResponse
+import net.openid.appauth.GrantTypeValues
 import net.openid.appauth.TokenRequest
 import net.openid.appauth.TokenResponse
 
@@ -27,18 +29,27 @@ class AlefIdClient @JvmOverloads constructor(
     val config: AlefIdConfig,
 ) : Closeable {
     private val applicationContext = context.applicationContext
-    private var secureValues = KeystoreValueStore(applicationContext)
+    private var secureValues: SecureValueStore = KeystoreValueStore(applicationContext)
     private var transactions = AuthorizationTransactionStore(secureValues)
     private var refreshCredentials = RefreshCredentialStore(secureValues)
-    private val service = AuthorizationService(applicationContext)
+    private val connectionBuilder = AlefConnectionBuilder(config.requestTimeoutMillis)
+    private val service = AuthorizationService(
+        applicationContext,
+        AppAuthConfiguration.Builder()
+            .setConnectionBuilder(connectionBuilder)
+            .setSkipIssuerHttpsCheck(config.issuer.scheme == "http")
+            .build(),
+    )
     private val requestFactory = AuthorizationRequestFactory()
     private val http = HttpClient(config.requestTimeoutMillis)
-    private var sessions = SessionMapper(NimbusIdTokenValidator())
+    private var sessions = SessionMapper(NimbusIdTokenValidator(http))
     private val discoveryMutex = Mutex()
     private val refreshMutex = Mutex()
+    private val sessionMutex = Mutex()
     private var discovered: AuthorizationServiceConfiguration? = null
     private var session: Session? = null
     private var completedRefreshToken: String? = null
+    private var sessionGeneration = 0L
     private var closed = false
 
     internal constructor(
@@ -68,8 +79,10 @@ class AlefIdClient @JvmOverloads constructor(
     internal suspend fun prepareAuthorization(options: AlefLoginOptions): AuthorizationRequest {
         val existing = transactions.read()
         if (existing != null) {
+            if (!transactions.isExpired(existing, config)) {
+                throw AlefIdException.AuthorizationFailed()
+            }
             transactions.clear()
-            throw AlefIdException.AuthorizationFailed()
         }
         val configuration = configuration()
         val request = try {
@@ -102,10 +115,12 @@ class AlefIdClient @JvmOverloads constructor(
             if (response == null || response.authorizationCode.isNullOrEmpty()) {
                 throw AlefIdException.InvalidCallback("The callback is missing its authorization code")
             }
-            if (response.request.redirectUri != config.redirectUri || response.request.nonce != pending.request.nonce) {
+            val nonce = pending.request.nonce?.takeIf(String::isNotBlank) ?: throw AlefIdException.InvalidState()
+            if (response.request.redirectUri != config.redirectUri || response.request.nonce != nonce) {
                 throw AlefIdException.InvalidCallback("The callback request was substituted")
             }
             val configuration = configuration()
+            validateCallbackIssuer(callbackUri, configuration)
             val tokenResponse = try {
                 performTokenRequest(response.createTokenExchangeRequest())
             } catch (error: AuthorizationException) {
@@ -120,9 +135,15 @@ class AlefIdClient @JvmOverloads constructor(
                 response = tokenResponse,
                 config = config,
                 configuration = configuration,
-                expectedNonce = pending.request.nonce,
+                expectedNonce = nonce,
             )
-            acceptSession(mapped, pending.request.nonce)
+            if (AlefScope.OFFLINE_ACCESS in config.scopes && mapped.refreshToken.isNullOrBlank()) {
+                throw AlefIdException.InvalidTokenResponse("The token response is missing a refresh token")
+            }
+            sessionMutex.withLock {
+                acceptSession(mapped, nonce)
+                sessionGeneration += 1
+            }
             return AlefCallbackResult(mapped.tokens, pending.returnTo)
         } catch (error: Throwable) {
             transactions.clear()
@@ -159,8 +180,15 @@ class AlefIdClient @JvmOverloads constructor(
             throw AlefIdException.UserInfo(cause = error)
         }
         val subject = profile["sub"] as? String
-        val expectedSubject = tokens.idTokenClaims?.subject
-        if (subject.isNullOrEmpty() || expectedSubject != null && subject != expectedSubject) {
+        val stored = refreshCredentials.read()
+        val expectedSubject = tokens.idTokenClaims?.subject?.takeIf(String::isNotBlank)
+            ?: stored?.subject?.takeIf(String::isNotBlank)
+        if (subject.isNullOrBlank() || expectedSubject.isNullOrBlank() || subject != expectedSubject) {
+            throw AlefIdException.UserInfo()
+        }
+        val expectedIssuer = tokens.idTokenClaims?.issuer?.takeIf(String::isNotBlank)
+            ?: stored?.issuer?.takeIf(String::isNotBlank)
+        if (!expectedIssuer.isNullOrBlank() && expectedIssuer != config.issuer.toString()) {
             throw AlefIdException.UserInfo()
         }
         return AlefProfile(subject, profile)
@@ -174,17 +202,23 @@ class AlefIdClient @JvmOverloads constructor(
         refreshMutex.withLock {
             val current = session
             if (current != null && completedRefreshToken == originalRefreshToken) return current.tokens
+            val generation = sessionGeneration
             try {
                 val configuration = configuration()
                 val request = TokenRequest.Builder(configuration, config.clientId)
-                    .setGrantType(TokenRequest.GRANT_TYPE_REFRESH_TOKEN)
+                    .setGrantType(GrantTypeValues.REFRESH_TOKEN)
                     .setRefreshToken(originalRefreshToken)
                     .build()
                 val response = try {
                     performTokenRequest(request)
                 } catch (error: AuthorizationException) {
-                    if (error.error == "invalid_grant") clearLocalState()
-                    throw AlefIdException.Refresh(error.safeProviderError(), error)
+                    sessionMutex.withLock {
+                        if (sessionGeneration != generation) {
+                            throw AlefIdException.Refresh(error.safeProviderError(), error)
+                        }
+                        if (error.error == "invalid_grant") clearLocalState()
+                        throw AlefIdException.Refresh(error.safeProviderError(), error)
+                    }
                 }
                 val expectedNonce = current?.tokens?.idTokenClaims?.nonce ?: stored?.nonce
                     ?: throw AlefIdException.MissingToken("A validated nonce is required to restore a session")
@@ -197,10 +231,18 @@ class AlefIdClient @JvmOverloads constructor(
                     previous = current,
                     fallbackScopes = fallbackScopes,
                     requireIdToken = false,
+                    previousRefreshToken = current?.refreshToken ?: stored?.token,
+                    expectedSubject = current?.tokens?.idTokenClaims?.subject ?: stored?.subject,
+                    expectedIssuer = current?.tokens?.idTokenClaims?.issuer ?: stored?.issuer,
                 )
-                acceptSession(mapped, expectedNonce)
-                completedRefreshToken = originalRefreshToken
-                return mapped.tokens
+                sessionMutex.withLock {
+                    if (sessionGeneration != generation) {
+                        throw AlefIdException.Refresh()
+                    }
+                    acceptSession(mapped, expectedNonce)
+                    completedRefreshToken = originalRefreshToken
+                    return mapped.tokens
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: AlefIdException) {
@@ -216,7 +258,7 @@ class AlefIdClient @JvmOverloads constructor(
         ensureOpen()
         val token = tokenForRevocation(tokenType) ?: return
         revokeRemote(token, tokenType)
-        clearLocalState()
+        sessionMutex.withLock { clearLocalState() }
     }
 
     suspend fun logout(revoke: Boolean = true) {
@@ -235,7 +277,7 @@ class AlefIdClient @JvmOverloads constructor(
         } catch (error: Exception) {
             throw AlefIdException.Logout(error)
         } finally {
-            clearLocalState()
+            sessionMutex.withLock { clearLocalState() }
         }
     }
 
@@ -250,7 +292,8 @@ class AlefIdClient @JvmOverloads constructor(
             .setIdTokenHint(idToken)
             .setPostLogoutRedirectUri(postLogoutRedirectUri)
             .build()
-        secureValues.write(END_SESSION_STATE_KEY, request.state)
+        val state = request.state?.takeIf(String::isNotBlank) ?: throw AlefIdException.InvalidState()
+        secureValues.write(END_SESSION_STATE_KEY, state)
         return try {
             service.getEndSessionRequestIntent(request)
         } catch (error: ActivityNotFoundException) {
@@ -289,13 +332,13 @@ class AlefIdClient @JvmOverloads constructor(
         return discoveryMutex.withLock {
             discovered?.let { return@withLock it }
             val fetched = suspendCancellableCoroutine<AuthorizationServiceConfiguration> { continuation ->
-                AuthorizationServiceConfiguration.fetchFromIssuer(config.issuer) { configuration, error ->
+                AuthorizationServiceConfiguration.fetchFromIssuer(config.issuer, { configuration, error ->
                     if (!continuation.isActive) return@fetchFromIssuer
                     when {
                         configuration != null -> continuation.resume(configuration)
                         else -> continuation.resumeWithException(AlefIdException.Discovery(error))
                     }
-                }
+                }, connectionBuilder)
             }
             DiscoveryValidator.validate(fetched, config)
             discovered = fetched
@@ -317,8 +360,20 @@ class AlefIdClient @JvmOverloads constructor(
 
     private fun acceptSession(mapped: Session, expectedNonce: String) {
         if (config.persistRefreshToken) {
-            mapped.refreshToken?.let {
-                refreshCredentials.write(StoredRefreshCredential(it, expectedNonce, mapped.tokens.scopes))
+            mapped.refreshToken?.let { token ->
+                val previous = refreshCredentials.read()
+                refreshCredentials.write(
+                    StoredRefreshCredential(
+                        token = token,
+                        nonce = expectedNonce,
+                        scopes = mapped.tokens.scopes,
+                        subject = mapped.tokens.idTokenClaims?.subject?.takeIf(String::isNotBlank)
+                            ?: previous?.subject,
+                        issuer = mapped.tokens.idTokenClaims?.issuer?.takeIf(String::isNotBlank)
+                            ?: previous?.issuer
+                            ?: config.issuer.toString(),
+                    ),
+                )
             }
         } else {
             refreshCredentials.clear()
@@ -356,9 +411,26 @@ class AlefIdClient @JvmOverloads constructor(
         }
     }
 
+    private fun validateCallbackIssuer(callbackUri: Uri, configuration: AuthorizationServiceConfiguration) {
+        val values = callbackUri.getQueryParameters("iss")
+        if (values.size > 1) {
+            throw AlefIdException.InvalidCallback("The callback contains duplicate OAuth parameters")
+        }
+        val advertised = configuration.discoveryDoc?.docJson
+            ?.optBoolean("authorization_response_iss_parameter_supported", false) == true
+        val iss = values.singleOrNull()
+        if (advertised && iss.isNullOrEmpty()) {
+            throw AlefIdException.InvalidCallback("The callback is missing the issuer")
+        }
+        if (iss != null && iss != config.issuer.toString()) {
+            throw AlefIdException.InvalidCallback("The callback issuer does not match")
+        }
+    }
+
     private fun clearLocalState() {
         session = null
         completedRefreshToken = null
+        sessionGeneration += 1
         refreshCredentials.clear()
         transactions.clear()
     }

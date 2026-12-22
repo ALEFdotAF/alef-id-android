@@ -40,5 +40,11 @@ class CallbackUriValidatorTest {
                 expected,
             )
         }
+        assertThrows(AlefIdException.InvalidCallback::class.java) {
+            CallbackUriValidator.validate(
+                Uri.parse("https://app.example.com/oauth/callback?tenant=one&code=c&state=s&iss=https://id.example&iss=https://other.example"),
+                expected,
+            )
+        }
     }
 }

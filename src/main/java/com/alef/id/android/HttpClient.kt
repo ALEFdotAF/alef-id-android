@@ -19,6 +19,21 @@ internal class HttpClient(private val timeoutMillis: Int) {
         headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer $accessToken"),
     )
 
+    suspend fun get(uri: android.net.Uri, maxBytes: Int = MAX_RESPONSE_BYTES): HttpResult = request(
+        uri = uri,
+        method = "GET",
+        headers = mapOf("Accept" to "application/json, application/jwk-set+json"),
+        maxBytes = maxBytes,
+    )
+
+    fun getBlocking(uri: android.net.Uri, maxBytes: Int = MAX_RESPONSE_BYTES): HttpResult = execute(
+        uri = uri,
+        method = "GET",
+        headers = mapOf("Accept" to "application/json, application/jwk-set+json"),
+        body = null,
+        maxBytes = maxBytes,
+    )
+
     suspend fun postForm(uri: android.net.Uri, parameters: Map<String, String>): HttpResult = request(
         uri = uri,
         method = "POST",
@@ -36,8 +51,21 @@ internal class HttpClient(private val timeoutMillis: Int) {
         method: String,
         headers: Map<String, String>,
         body: ByteArray? = null,
+        maxBytes: Int = MAX_RESPONSE_BYTES,
     ): HttpResult = withContext(Dispatchers.IO) {
         coroutineContext.ensureActive()
+        val result = execute(uri, method, headers, body, maxBytes)
+        coroutineContext.ensureActive()
+        result
+    }
+
+    private fun execute(
+        uri: android.net.Uri,
+        method: String,
+        headers: Map<String, String>,
+        body: ByteArray?,
+        maxBytes: Int,
+    ): HttpResult {
         val connection = URI(uri.toString()).toURL().openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = timeoutMillis
@@ -51,22 +79,24 @@ internal class HttpClient(private val timeoutMillis: Int) {
                 connection.outputStream.use { it.write(body) }
             }
             val status = connection.responseCode
+            if (status in 300..399) {
+                throw RedirectRejectedException(status)
+            }
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = stream?.use(::readBounded).orEmpty()
-            coroutineContext.ensureActive()
-            HttpResult(status, responseBody)
+            val responseBody = stream?.use { readBounded(it, maxBytes) }.orEmpty()
+            return HttpResult(status, responseBody)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun readBounded(input: InputStream): String {
+    private fun readBounded(input: InputStream, maxBytes: Int): String {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            if (output.size() + count > MAX_RESPONSE_BYTES) {
+            if (output.size() + count > maxBytes) {
                 throw AlefIdException.InvalidTokenResponse("The identity response exceeded the size limit")
             }
             output.write(buffer, 0, count)
@@ -82,7 +112,10 @@ internal class HttpClient(private val timeoutMillis: Int) {
         throw AlefIdException.InvalidTokenResponse(cause = error)
     }
 
-    private companion object {
+    companion object {
         const val MAX_RESPONSE_BYTES = 1_048_576
+        const val MAX_JWKS_BYTES = 262_144
     }
 }
+
+internal class RedirectRejectedException(val status: Int) : Exception("HTTP redirects are not followed")

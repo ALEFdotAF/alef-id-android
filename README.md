@@ -167,9 +167,9 @@ val profile = alefId.getUserInfo()        // Bearer request; validates a non-emp
 val refreshed = alefId.refresh()          // Explicit only; no silent timer.
 ```
 
-The initial token response must include a valid signed RS256 ID token. Issuer, audience, authorized party, expiration, issue time, maximum token age, and nonce are checked. UserInfo's subject must match validated ID-token claims when those claims are present.
+The initial token response must include a valid signed RS256 ID token. Issuer, audience, authorized party, expiration, issue time, maximum token age, and nonce are checked. UserInfo's subject must match the validated ID-token subject, or the subject stored with the refresh credential when a restore refresh omitted the ID token. An unbound UserInfo subject is rejected.
 
-Access tokens and ID tokens are memory-only. With `persistRefreshToken = true` (the default), only the refresh token, expected nonce, and granted scopes are stored as AES-GCM ciphertext using a non-exportable Android Keystore key. A rotated refresh token replaces the previous encrypted credential. Access and ID tokens are never written to SharedPreferences, files, or backups by this SDK.
+Access tokens and ID tokens are memory-only. With `persistRefreshToken = true` (the default), the refresh token, expected nonce, granted scopes, validated subject, and issuer are stored as AES-GCM ciphertext using a non-exportable Android Keystore key. A rotated refresh token replaces the previous encrypted credential. Access and ID tokens are never written to SharedPreferences, files, or backups by this SDK.
 
 After process recreation, call `refresh()` explicitly to restore a session. If ALEF omits a new ID token during that restore, `AlefTokens.idToken` and `idTokenClaims` are null while the prior expected nonce remains protected for validating a future refreshed ID token. Set `persistRefreshToken = false` to disable restoration. Keystore invalidation, corruption, or restore without the original key clears the unusable record and requires sign-in.
 

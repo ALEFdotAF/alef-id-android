@@ -46,6 +46,33 @@ class NimbusIdTokenValidatorTest {
     }
 
     @Test
+    fun `rejects missing empty whitespace and non-string subjects`() {
+        val jwks = Uri.parse("https://identity.example.com/jwks")
+        val missing = TestTokens.idToken(
+            config.issuer.toString(),
+            config.clientId,
+            nonce = "nonce",
+            includeSubject = false,
+        )
+        val empty = TestTokens.idToken(config.issuer.toString(), config.clientId, nonce = "nonce", subjectClaim = "")
+        val whitespace = TestTokens.idToken(config.issuer.toString(), config.clientId, nonce = "nonce", subjectClaim = "   ")
+        val numeric = TestTokens.idToken(config.issuer.toString(), config.clientId, nonce = "nonce", subjectClaim = 12345)
+        for ((label, token) in listOf(
+            "missing" to missing,
+            "empty" to empty,
+            "whitespace" to whitespace,
+            "numeric" to numeric,
+        )) {
+            try {
+                validator.validate(token, config, jwks, "nonce")
+                throw AssertionError("Expected rejection for $label subject")
+            } catch (error: AlefIdException.InvalidIdToken) {
+                // expected
+            }
+        }
+    }
+
+    @Test
     fun `rejects an expired token`() {
         val now = System.currentTimeMillis() / 1_000
         val token = TestTokens.idToken(
